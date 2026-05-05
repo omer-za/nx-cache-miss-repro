@@ -25,6 +25,7 @@
           "watchDepsName": "watch-deps"
         }
       }
-    }
+    },
+    "./tools/plugins/deploy-plugin"
   ]
 }

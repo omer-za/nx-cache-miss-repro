@@ -2,7 +2,12 @@
   "name": "@nx-cache-miss-repro/source",
   "version": "0.0.0",
   "license": "MIT",
-  "scripts": {},
+  "scripts": {
+    "demo": "node ./scripts/demo.mjs",
+    "hash": "node ./scripts/print-hash.mjs",
+    "patch": "node ./scripts/apply-patch.mjs",
+    "unpatch": "node ./scripts/apply-patch.mjs --revert"
+  },
   "private": true,
   "dependencies": {},
   "devDependencies": {
@@ -10,6 +15,7 @@
     "@swc-node/register": "~1.11.1",
     "@swc/core": "~1.15.5",
     "@swc/helpers": "~0.5.18",
+    "@types/node": "20.19.9",
     "nx": "22.6.3",
     "tslib": "^2.3.0",
     "typescript": "~5.9.2"

@@ -1,109 +1,133 @@
-# NxCacheMissRepro
+# Nx ProjectConfiguration hash non-determinism — reproduction
 
-<a alt="Nx logo" href="https://nx.dev" target="_blank" rel="noreferrer"><img src="https://raw.githubusercontent.com/nrwl/nx/master/images/nx-logo.png" width="45"></a>
+A real Nx 22 monorepo that reliably reproduces the cache-miss bug fixed by
+[nrwl/nx#35298](https://github.com/nrwl/nx/pull/35298).
 
-✨ Your new, shiny [Nx workspace](https://nx.dev) is ready ✨.
+## TL;DR
 
-[Learn more about this workspace setup and its capabilities](https://nx.dev/nx-api/js?utm_source=nx_project&amp;utm_medium=readme&amp;utm_campaign=nx_projects) or run `npx nx graph` to visually explore what was created. Now, let's get you up to speed!
+Run two consecutive `nx run` commands on this workspace, with no file
+changes in between, and the second run is a **cache miss** instead of a
+cache hit. With the patch applied, it becomes a cache hit.
 
-## Generate a library
-
-```sh
-npx nx g @nx/js:lib packages/pkg1 --publishable --importPath=@my-org/pkg1
+```bash
+npm install
+npm run demo
 ```
 
-## Run tasks
-
-To build the library use:
-
-```sh
-npx nx build pkg1
-```
-
-To run any task with Nx use:
-
-```sh
-npx nx <target> <project-name>
-```
-
-These targets are either [inferred automatically](https://nx.dev/concepts/inferred-tasks?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects) or defined in the `project.json` or `package.json` files.
-
-[More about running tasks in the docs &raquo;](https://nx.dev/features/run-tasks?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects)
-
-## Versioning and releasing
-
-To version and release the library use
+Expected output (summary):
 
 ```
-npx nx release
+  stock — hashes equal across runs              ✅  observed=false expected=false
+  stock — second run was a cache hit            ✅  observed=false expected=false
+  patched — hashes equal across runs            ✅  observed=true  expected=true
+  patched — second run was a cache hit          ✅  observed=true  expected=true
 ```
 
-Pass `--dry-run` to see what would happen without actually releasing the library.
+## Why this matters
 
-[Learn more about Nx release &raquo;](https://nx.dev/features/manage-releases?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects)
+Nx Cloud's remote cache, distributed task execution, and Self-Healing AI all
+key off the `ProjectConfiguration` hash that comes out of
+[`transformProjectGraphForRust`](https://github.com/nrwl/nx/blob/master/packages/nx/src/native/transform-objects.ts).
+That function used to take several object-typed fields directly from the
+JS-side project graph — preserving JS object key insertion order — and pass
+them to the Rust hasher via `JSON.stringify` (or napi serialisation).
 
-## Keep TypeScript project references up to date
+Whenever a real plugin produced the same logical configuration in a
+different key order across CI runs, the resulting hash differed and the
+remote cache was missed. We saw this on a 1500-project Nx workspace as
+seemingly random `typecheck` cache misses on consecutive runs of an
+unchanged commit, costing real CI minutes.
 
-Nx automatically updates TypeScript [project references](https://www.typescriptlang.org/docs/handbook/project-references.html) in `tsconfig.json` files to ensure they remain accurate based on your project dependencies (`import` or `require` statements). This sync is automatically done when running tasks such as `build` or `typecheck`, which require updated references to function correctly.
+## How this repo reproduces it
 
-To manually trigger the process to sync the project graph dependencies information to the TypeScript project references, run the following command:
-
-```sh
-npx nx sync
+```
+nx-cache-miss-repro/
+├── nx.json                          # registers the inference plugin
+├── packages/
+│   ├── api/                         # @nx/js libraries
+│   ├── auth/
+│   ├── core/
+│   ├── utils/
+│   └── web/
+├── tools/plugins/deploy-plugin/     # custom Nx inference plugin
+│   └── index.js                     # ← the realistic source of variance
+└── scripts/
+    ├── demo.mjs                     # end-to-end demonstration
+    ├── print-hash.mjs               # prints per-project hashes
+    └── apply-patch.mjs              # toggles the proposed fix
 ```
 
-You can enforce that the TypeScript project references are always in the correct state when running in CI by adding a step to your CI job configuration that runs the following command:
+The plugin is a stripped-down model of what real plugins do: it walks every
+`package.json`, infers a `deploy` target on each project, and assembles
+that target's `options` and `configurations` objects from per-environment
+config loaded **in parallel**. Because the resulting object is populated
+in I/O completion order — the same way `@nx/jest`, `@nx/eslint`,
+`@nx/cypress`, and many user-authored plugins build their target shapes —
+the JS object's key insertion order varies between runs of the same
+workspace.
 
-```sh
-npx nx sync:check
+That's it. No file edits, no env var differences, no flag changes. Just
+plain non-determinism leaking through `transformProjectGraphForRust` into
+the hash that Nx Cloud uses for cache key lookups.
+
+## Reproducing manually
+
+```bash
+npm install
+npx nx reset
+
+# Stock nx@22.6.3
+node scripts/print-hash.mjs > /tmp/run1.txt
+npx nx reset
+node scripts/print-hash.mjs > /tmp/run2.txt
+diff /tmp/run1.txt /tmp/run2.txt   # ← differs
+
+# Apply proposed fix from PR #35298
+npm run patch
+npx nx reset
+node scripts/print-hash.mjs > /tmp/run3.txt
+npx nx reset
+node scripts/print-hash.mjs > /tmp/run4.txt
+diff /tmp/run3.txt /tmp/run4.txt   # ← identical
 ```
 
-[Learn more about nx sync](https://nx.dev/reference/nx-commands#sync)
+Or watch an actual `nx run` cache miss on stock and a cache hit on
+patched:
 
-## Set up CI!
+```bash
+npm run unpatch
+rm -rf .nx/cache
+npx nx run @nx-cache-miss-repro/utils:deploy   # cold cache, runs echo
+npx nx run @nx-cache-miss-repro/utils:deploy   # ⛔ runs echo again
 
-### Step 1
-
-To connect to Nx Cloud, run the following command:
-
-```sh
-npx nx connect
+npm run patch
+rm -rf .nx/cache
+npx nx run @nx-cache-miss-repro/utils:deploy   # cold cache, runs echo
+npx nx run @nx-cache-miss-repro/utils:deploy   # ✅ "Nx read the output from the cache"
 ```
 
-Connecting to Nx Cloud ensures a [fast and scalable CI](https://nx.dev/ci/intro/why-nx-cloud?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects) pipeline. It includes features such as:
+## What the patch does
 
-- [Remote caching](https://nx.dev/ci/features/remote-cache?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects)
-- [Task distribution across multiple machines](https://nx.dev/ci/features/distribute-task-execution?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects)
-- [Automated e2e test splitting](https://nx.dev/ci/features/split-e2e-tasks?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects)
-- [Task flakiness detection and rerunning](https://nx.dev/ci/features/flaky-tasks?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects)
+`packages/nx/src/native/transform-objects.ts`: deep-sort every object-typed
+field that flows into the Rust hash before passing it on:
 
-### Step 2
+- `target.inputs`            (entries are often objects: `{ env }`, `{ runtime }`, `{ externalDependencies }`, `{ dependentTasksOutputFiles }`, `{ fileset }`)
+- `target.outputs`
+- `target.options`           (already partly handled in the original PR commit)
+- `target.configurations`    (already partly handled in the original PR commit)
+- `projectNode.data.namedInputs`
 
-Use the following command to configure a CI workflow for your workspace:
+`scripts/apply-patch.mjs` writes the patched version of
+`node_modules/nx/src/native/transform-objects.js` so you can flip the fix
+on and off without `patch-package`.
 
-```sh
-npx nx g ci-workflow
-```
+## Versions
 
-[Learn more about Nx on CI](https://nx.dev/ci/intro/ci-with-nx#ready-get-started-with-your-provider?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects)
+- Nx: `22.6.3`
+- Node: `>= 18`
+- npm: `>= 9`
 
-## Install Nx Console
+## Links
 
-Nx Console is an editor extension that enriches your developer experience. It lets you run tasks, generate code, and improves code autocompletion in your IDE. It is available for VSCode and IntelliJ.
-
-[Install Nx Console &raquo;](https://nx.dev/getting-started/editor-setup?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects)
-
-## Useful links
-
-Learn more:
-
-- [Learn more about this workspace setup](https://nx.dev/nx-api/js?utm_source=nx_project&amp;utm_medium=readme&amp;utm_campaign=nx_projects)
-- [Learn about Nx on CI](https://nx.dev/ci/intro/ci-with-nx?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects)
-- [Releasing Packages with Nx release](https://nx.dev/features/manage-releases?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects)
-- [What are Nx plugins?](https://nx.dev/concepts/nx-plugins?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects)
-
-And join the Nx community:
-- [Discord](https://go.nx.dev/community)
-- [Follow us on X](https://twitter.com/nxdevtools) or [LinkedIn](https://www.linkedin.com/company/nrwl)
-- [Our Youtube channel](https://www.youtube.com/@nxdevtools)
-- [Our blog](https://nx.dev/blog?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects)
+- Upstream PR: <https://github.com/nrwl/nx/pull/35298>
+- File under review: [`packages/nx/src/native/transform-objects.ts`](https://github.com/nrwl/nx/blob/master/packages/nx/src/native/transform-objects.ts)
