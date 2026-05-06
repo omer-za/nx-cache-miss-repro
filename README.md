@@ -10,6 +10,14 @@ fixed by [nrwl/nx#35298](https://github.com/nrwl/nx/pull/35298).
 > hashing fields out of *external JSON files used as task inputs*. It does
 > not touch `transformProjectGraphForRust` and the underlying bug is still
 > present in `nx@22.7.1`. This repo demonstrates that.
+>
+> The `scripts/print-hash.mjs` script now reads from the **production
+> hashing path** (`createTaskHasher` → `hashTask` → `Hash.details.nodes`,
+> the same path `nx run` and `nx-cloud record` use end-to-end), so the
+> per-project `ProjectConfiguration` hashes printed are exactly what
+> flows into the Nx Cloud remote cache key — no JS-side proxy. Two
+> consecutive runs on stock `nx@22.7.1` produce different hashes for
+> the same data.
 
 ## TL;DR
 
@@ -61,7 +69,9 @@ nx-cache-miss-repro/
 │   └── index.js                     # ← the realistic source of variance
 └── scripts/
     ├── demo.mjs                     # end-to-end demonstration
-    ├── print-hash.mjs               # prints per-project hashes
+    ├── print-hash.mjs               # prints per-project ProjectConfiguration
+    │                                #   hashes via the production hashing path
+    │                                #   (createTaskHasher → hashTask)
     └── apply-patch.mjs              # toggles the proposed fix
 ```
 
