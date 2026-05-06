@@ -1,7 +1,11 @@
 /**
  * Applies (or reverts) the proposed fix from PR #35298 directly to
- * node_modules/nx/src/native/transform-objects.js, so anyone running this
- * repo can flip the patch on/off without dealing with patch-package.
+ * node_modules/nx/dist/src/native/transform-objects.js, so anyone running
+ * this repo can flip the patch on/off without dealing with patch-package.
+ *
+ * Note: the file moved from `src/native/` to `dist/src/native/` between
+ * nx 22.6.x and 22.7.x. This script targets the 22.7.x layout. The actual
+ * function body is byte-identical to 22.6.3 — the bug is unfixed in 22.7.1.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +17,7 @@ const target = resolve(
   '..',
   'node_modules',
   'nx',
+  'dist',
   'src',
   'native',
   'transform-objects.js'
@@ -143,11 +148,11 @@ const isPatched = current.includes('function sortObjectKeys');
 
 if (revert) {
   if (!isPatched) {
-    console.log('Already on stock nx@22.6.3 — nothing to revert.');
+    console.log('Already on stock nx@22.7.1 — nothing to revert.');
     process.exit(0);
   }
   writeFileSync(target, ORIGINAL);
-  console.log('Reverted node_modules/nx/src/native/transform-objects.js to stock nx@22.6.3');
+  console.log('Reverted node_modules/nx/dist/src/native/transform-objects.js to stock nx@22.7.1');
   process.exit(0);
 }
 
@@ -156,4 +161,4 @@ if (isPatched) {
   process.exit(0);
 }
 writeFileSync(target, PATCHED);
-console.log('Applied PR #35298 patch to node_modules/nx/src/native/transform-objects.js');
+console.log('Applied PR #35298 patch to node_modules/nx/dist/src/native/transform-objects.js');
